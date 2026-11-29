@@ -14,8 +14,8 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Image, Modal, Platform, ScrollView, StyleSheet, View, Text, TouchableOpacity } from 'react-native';
-import type { HostInstance } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useRouter, type Href } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 
 import PlateVisualization from './PlateVisualization';
@@ -81,6 +81,8 @@ interface Props {
   openCookingSignal?: number;
   /** Hide the inline "Start guided cooking" button (the page has its own bar). */
   hideInlineCookButton?: boolean;
+  /** Hide the inline video button (the recipe page has one in its fixed bar). */
+  hideInlineVideoButton?: boolean;
 }
 
 export default function RecipeDetail({
@@ -92,7 +94,9 @@ export default function RecipeDetail({
   onJumpToReviews,
   openCookingSignal,
   hideInlineCookButton = false,
+  hideInlineVideoButton = false,
 }: Props) {
+  const router = useRouter();
   const { preferences, pantry, addGroceryItem, grocery, mealType: currentMeal, birthDate } = useApp();
   const a11y = useAccessibility();
   const [guidedVisible, setGuidedVisible] = useState(false);
@@ -116,7 +120,7 @@ export default function RecipeDetail({
 
   const detailOffset = useRef(0);
   const reviewsOffset = useRef<number | null>(null);
-  const reviewsNode = useRef<HostInstance>(null);
+  const reviewsNode = useRef<React.ElementRef<typeof View>>(null);
   const handleReviewSummary = useCallback((summary: typeof reviewSummary) => {
     setReviewSummary(summary);
   }, []);
@@ -378,6 +382,14 @@ export default function RecipeDetail({
           icon="play"
           onPress={() => setGuidedVisible(true)}
           style={{ marginTop: 12 }}
+        />
+      ) : null}
+      {!hideInlineVideoButton ? (
+        <SecondaryButton
+          label="Watch video tutorial"
+          icon="youtube-play"
+          onPress={() => router.push(`/video-tutorial/${encodeURIComponent(recipe.id)}` as Href)}
+          style={{ marginTop: hideInlineCookButton ? 0 : 10 }}
         />
       ) : null}
       {onOpenRecipe ? (

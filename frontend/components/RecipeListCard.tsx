@@ -5,6 +5,8 @@
 
 import React from 'react';
 import { View, Text, TouchableOpacity, StyleSheet } from 'react-native';
+import { useRouter, type Href } from 'expo-router';
+import FontAwesome from '@expo/vector-icons/FontAwesome';
 
 import FavoriteButton from './FavoriteButton';
 import { COLORS } from '../constants/Colors';
@@ -20,23 +22,38 @@ interface Props {
 }
 
 export default function RecipeListCard({ recipe, onPress, note }: Props) {
+  const router = useRouter();
   const meals = getMealTypes(recipe).map(m => MEAL_INFO[m].emoji).join(' ');
   const calories = recipe.nutrition.calories > 0 ? ` · ${recipe.nutrition.calories} cal` : '';
   return (
-    <TouchableOpacity style={styles.card} activeOpacity={0.85} onPress={onPress}>
-      <Text style={styles.emoji}>{recipe.emoji}</Text>
-      <View style={styles.body}>
-        <Text style={styles.name} numberOfLines={2}>{recipe.name}</Text>
-        <Text style={styles.meta}>
-          {formatTime(getTotalTime(recipe))}{calories} · {meals}
-        </Text>
-        {recipe.source === 'community' ? (
-          <Text style={styles.author}>🏠 Home recipe{recipe.authorName ? ` by ${recipe.authorName}` : ''}</Text>
-        ) : null}
-        {note ? <Text style={styles.note}>{note}</Text> : null}
+    <View style={styles.card}>
+      <TouchableOpacity style={styles.recipe} activeOpacity={0.85} onPress={onPress}>
+        <Text style={styles.emoji}>{recipe.emoji}</Text>
+        <View style={styles.body}>
+          <Text style={styles.name} numberOfLines={2}>{recipe.name}</Text>
+          <Text style={styles.meta}>
+            {formatTime(getTotalTime(recipe))}{calories} · {meals}
+          </Text>
+          {recipe.source === 'community' ? (
+            <Text style={styles.author}>🏠 Home recipe{recipe.authorName ? ` by ${recipe.authorName}` : ''}</Text>
+          ) : null}
+          {note ? <Text style={styles.note}>{note}</Text> : null}
+        </View>
+      </TouchableOpacity>
+      <View style={styles.actions}>
+        <FavoriteButton recipeId={recipe.id} count={recipe.favoriteCount} />
+        <TouchableOpacity
+          style={styles.videoButton}
+          onPress={() => router.push(`/video-tutorial/${encodeURIComponent(recipe.id)}` as Href)}
+          activeOpacity={0.75}
+          accessibilityRole="button"
+          accessibilityLabel={`Watch video tutorial for ${recipe.name}`}
+        >
+          <FontAwesome name="youtube-play" size={16} color={COLORS.darkNavy} />
+          <Text style={styles.videoText}>Video</Text>
+        </TouchableOpacity>
       </View>
-      <FavoriteButton recipeId={recipe.id} count={recipe.favoriteCount} />
-    </TouchableOpacity>
+    </View>
   );
 }
 
@@ -52,6 +69,10 @@ const styles = StyleSheet.create({
     padding: 14,
     marginBottom: 10,
   },
+  recipe: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 12 },
+  actions: { alignItems: 'center', justifyContent: 'center', gap: 12 },
+  videoButton: { alignItems: 'center', gap: 2, paddingVertical: 2, paddingHorizontal: 4 },
+  videoText: { fontSize: 10, fontWeight: '700', color: COLORS.darkNavy },
   emoji: { fontSize: 34 },
   body: { flex: 1, gap: 3 },
   name: { fontSize: 15, fontWeight: '700', color: COLORS.textDark },

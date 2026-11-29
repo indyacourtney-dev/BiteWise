@@ -12,7 +12,6 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, TouchableOpacity, ScrollView, View, Text, Image } from 'react-native';
-import type { ScrollViewInstance } from 'react-native';
 import { useRouter } from 'expo-router';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -72,7 +71,7 @@ export default function ThisOrThatScreen() {
   const a11y = useAccessibility();
   const insets = useSafeAreaInsets();
   const scrollPad = { paddingBottom: insets.bottom + 32 };
-  const resultScrollRef = useRef<ScrollViewInstance>(null);
+  const resultScrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
 
   // The questions are about protein / carbs / veggies, so the game plays
   // for lunch or dinner (dinner when another meal is selected).
