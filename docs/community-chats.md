@@ -2,7 +2,7 @@
 
 **Owner area:** Community (front end: Jamaria Miles) · **Added:** Nov 29, 2026
 **Code:** `frontend/app/(tabs)/community.tsx`, `frontend/app/chat/[roomId].tsx`, `frontend/app/groupInfo/[roomId].tsx`, `frontend/lib/communityApi.ts`, `frontend/utils/chat.ts`
-**Database:** `backend/supabase/migrations/20261129000000_private_group_chats.sql` (builds on `20260925000000_meals_favorites_community.sql`)
+**Database:** `backend/supabase/migrations/20261129000000_private_group_chats.sql` + `20261129000100_private_group_chats_hardening.sql` (builds on `20260925000000_meals_favorites_community.sql`). **Applied to the live project Nov 29, 2026.**
 **Tests:** `frontend/tests/chat.test.ts` (unit), `backend/supabase/tests/private_group_chats_test.sql` (two/three-user database security test)
 
 ## What it does
@@ -51,7 +51,7 @@ These extend the proposal's community feature (the cookbook and community area i
 
 ### Database security test results (Nov 29, 2026)
 
-Run on a local Postgres 16 with the BiteWise chat schema, after applying the migration. It always rolls back.
+Run on a local Postgres 16 with the BiteWise chat schema, and again on the live Supabase project (Postgres 17) after applying the migration, using three distinct real accounts. All checks pass in both. It always rolls back, so nothing is written.
 
 ```
 1  create: code=GGU85MPG owner_role=owner
@@ -82,7 +82,7 @@ Trial runs on the live project, inside transactions that were rolled back, found
 
 ## How to release
 
-1. Apply `backend/supabase/migrations/20261129000000_private_group_chats.sql`, either with `npx supabase db push` or by pasting it into the Supabase SQL editor.
+1. ✅ Done Nov 29: both migrations are applied to the live project (`jlqlplmqnisminaovbre`). For a fresh database, apply them in order with `npx supabase db push`.
 2. Optional: run `backend/supabase/tests/private_group_chats_test.sql` in the SQL editor. It rolls back on its own, and no line should start with `FAIL`.
 3. `cd frontend && npx jest && npx tsc --noEmit -p .`
 4. `npx expo start -c`, then run through the phone checklist below.
