@@ -15,6 +15,7 @@ import type { RealtimeChannel } from '@supabase/supabase-js';
 import { supabase, configured } from './supabase';
 import { rowToRecipe, RecipeRow } from './recipeRow';
 import type { Difficulty, Ingredient, MealType, Recipe, Vibe } from '../types';
+import { normalizeInviteCode, type ReportReason, type RoomRole } from '../utils/chat';
 
 // ============================================
 // TYPES
@@ -36,6 +37,32 @@ export interface ChatRoom {
   memberCount: number;
   joined: boolean;
   lastMessageAt: string | null;
+  /** false = a private group (only members can see it). */
+  isPublic: boolean;
+  /** Your role, or null if you haven't joined. */
+  role: RoomRole | null;
+  unreadCount: number;
+  lastMessagePreview: string | null;
+  /** Only given to a private group's owner and admins. */
+  inviteCode: string | null;
+  maxMembers: number;
+}
+
+export interface RoomMember {
+  userId: string;
+  role: RoomRole;
+  joinedAt: string;
+  username: string | null;
+  avatarEmoji: string;
+  avatarUrl: string | null;
+}
+
+export interface PersonResult {
+  id: string;
+  username: string | null;
+  avatarEmoji: string;
+  avatarUrl: string | null;
+  alreadyMember: boolean;
 }
 
 export interface ChatMessage {
@@ -128,11 +155,24 @@ export async function listRooms(): Promise<ChatRoom[]> {
     memberCount: r.member_count,
     joined: r.joined,
     lastMessageAt: r.last_message_at,
+    // Fallbacks keep older databases (before 20261129000000) working.
+    isPublic: r.is_public ?? true,
+    role: r.role ?? (r.joined ? 'member' : null),
+    unreadCount: r.unread_count ?? 0,
+    lastMessagePreview: r.last_message_preview ?? null,
+    inviteCode: r.invite_code ?? null,
+    maxMembers: r.max_members ?? 50,
   }));
+}
+
+export async function getRoom(roomId: string): Promise<ChatRoom | null> {
+  return (await listRooms()).find(r => r.id === roomId) ?? null;
 }
 
 export async function createRoom(room: {
   name: string; description?: string; emoji?: string; mealType?: MealType | null; userId: string;
+  /** false makes a private group with an invite code. Default true. */
+  isPublic?: boolean;
 }): Promise<string> {
   assertConfigured();
   const { data, error } = await supabase
@@ -142,6 +182,7 @@ export async function createRoom(room: {
       description: room.description?.trim() || null,
       emoji: room.emoji || '💬',
       meal_type: room.mealType ?? null,
+      is_public: room.isPublic ?? true,
       created_by: room.userId,
     })
     .select('id')
@@ -158,10 +199,107 @@ export async function joinRoom(roomId: string, userId: string): Promise<void> {
   if (error) throw new Error(error.message);
 }
 
-export async function leaveRoom(roomId: string, userId: string): Promise<void> {
+/**
+ * Leave a room. If you own it, the longest-serving admin (or member) takes
+ * over; an empty private group is deleted. `userId` is kept for callers.
+ */
+export async function leaveRoom(roomId: string, _userId?: string): Promise<void> {
   assertConfigured();
-  const { error } = await supabase.from('room_members').delete().eq('room_id', roomId).eq('user_id', userId);
+  const { error } = await supabase.rpc('leave_room', { p_room: roomId });
   if (error) throw new Error(error.message);
+}
+
+// ============================================
+// PRIVATE GROUPS
+// ============================================
+
+export async function createGroup(group: { name: string; emoji?: string; description?: string; userId: string }): Promise<string> {
+  return createRoom({ ...group, isPublic: false });
+}
+
+/** Join a private group with its invite code. Returns the room id. */
+export async function joinByCode(code: string): Promise<string> {
+  assertConfigured();
+  const { data, error } = await supabase.rpc('join_room_by_code', { p_code: normalizeInviteCode(code) });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
+
+export async function fetchMembers(roomId: string): Promise<RoomMember[]> {
+  assertConfigured();
+  const { data, error } = await supabase
+    .from('room_members')
+    .select('user_id, role, joined_at, profiles(username, avatar_emoji, avatar_url)')
+    .eq('room_id', roomId);
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as any[]).map(m => ({
+    userId: m.user_id,
+    role: (m.role ?? 'member') as RoomRole,
+    joinedAt: m.joined_at,
+    username: m.profiles?.username ?? null,
+    avatarEmoji: m.profiles?.avatar_emoji ?? '🧑‍🍳',
+    avatarUrl: m.profiles?.avatar_url ?? null,
+  }));
+}
+
+/** People to add, by username (2+ letters). */
+export async function searchPeople(query: string, roomId?: string): Promise<PersonResult[]> {
+  assertConfigured();
+  if (query.trim().length < 2) return [];
+  const { data, error } = await supabase.rpc('search_profiles', { p_query: query.trim(), p_room: roomId ?? null });
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as any[]).map(p => ({
+    id: p.id,
+    username: p.username,
+    avatarEmoji: p.avatar_emoji ?? '🧑‍🍳',
+    avatarUrl: p.avatar_url ?? null,
+    alreadyMember: Boolean(p.already_member),
+  }));
+}
+
+export async function addMember(roomId: string, userId: string): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase.rpc('invite_to_room', { p_room: roomId, p_user: userId });
+  if (error) throw new Error(error.message);
+}
+
+export async function removeMember(roomId: string, userId: string): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase.rpc('remove_room_member', { p_room: roomId, p_user: userId });
+  if (error) throw new Error(error.message);
+}
+
+export async function setMemberRole(roomId: string, userId: string, role: 'admin' | 'member'): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase.rpc('set_member_role', { p_room: roomId, p_user: userId, p_role: role });
+  if (error) throw new Error(error.message);
+}
+
+/** New invite code; the old one stops working immediately. */
+export async function regenerateInviteCode(roomId: string): Promise<string> {
+  assertConfigured();
+  const { data, error } = await supabase.rpc('regenerate_invite_code', { p_room: roomId });
+  if (error) throw new Error(error.message);
+  return data as string;
+}
+
+export async function updateGroup(roomId: string, patch: { name?: string; emoji?: string; description?: string | null }): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase
+    .from('chat_rooms')
+    .update({
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.emoji !== undefined ? { emoji: patch.emoji } : {}),
+      ...(patch.description !== undefined ? { description: patch.description?.trim() || null } : {}),
+    })
+    .eq('id', roomId);
+  if (error) throw new Error(error.message);
+}
+
+/** Clears the unread badge for this room. Best effort. */
+export async function markRoomRead(roomId: string): Promise<void> {
+  if (!configured) return;
+  await supabase.rpc('mark_room_read', { p_room: roomId });
 }
 
 // ============================================
@@ -190,6 +328,22 @@ export async function sendMessage(roomId: string, body: string, recipeId?: strin
     .single();
   if (error) throw new Error(error.message);
   return toMessage(data);
+}
+
+/** Delete a message (yours, or any in a private group you manage). */
+export async function deleteMessage(messageId: number): Promise<void> {
+  assertConfigured();
+  const { error, count } = await supabase.from('messages').delete({ count: 'exact' }).eq('id', messageId);
+  if (error) throw new Error(error.message);
+  if (count === 0) throw new Error('permission denied');   // RLS hid it: don't pretend it worked
+}
+
+export async function reportMessage(messageId: number, reason: ReportReason, details?: string): Promise<void> {
+  assertConfigured();
+  const { error } = await supabase
+    .from('message_reports')
+    .insert({ message_id: messageId, reason, details: details?.trim() || null });
+  if (error) throw new Error(error.message);
 }
 
 /**
