@@ -95,7 +95,7 @@ export interface Recipe {
   kind?: 'food' | 'drink';
   /** true = the source didn't say how many it serves; nutrition is per ~500 kcal portion. */
   servingsEstimated?: boolean;
-  /** 'ai' = written by Claude on request (lib/aiRecipesApi.ts); see `ai` below. */
+  /** 'ai' = written by an Ollama model on request (lib/aiRecipesApi.ts); see `ai` below. */
   source?: 'bitewise' | 'kaggle' | 'community' | 'ai';
   /** One or two sentences about the dish (AI-generated recipes have one). */
   description?: string;

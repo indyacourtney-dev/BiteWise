@@ -1,8 +1,8 @@
 // app/generateRecipes.tsx — "Create with AI".
 //
 // The user picks the meal, how many people, and which ingredients to use
-// (their pantry is filled in), and Claude writes up to three recipes
-// (lib/aiRecipesApi.ts). Only recipes that pass the safety check are shown
+// (their pantry is filled in), and an Ollama model writes one to three
+// recipes (lib/aiRecipesApi.ts; Ollama Cloud through the BiteWise server). Only recipes that pass the safety check are shown
 // as suggestions; anything held back is listed with the reason, so nothing
 // unchecked is ever presented as suitable.
 
@@ -17,7 +17,8 @@ import { useApp } from '@/context/AppContext';
 import MealTypePicker from '@/components/MealTypePicker';
 import RecipeListCard from '@/components/RecipeListCard';
 import { Card, Chip, PrimaryButton, ScreenHeader, SecondaryButton, SectionLabel, ui } from '@/components/ui';
-import { AiRecipeError, generateRecipes, type GenerateResult } from '@/lib/aiRecipesApi';
+import { AiRecipeError, generateRecipes, usingLocalAi, type GenerateResult } from '@/lib/aiRecipesApi';
+import { OLLAMA_MODEL } from '@/lib/ollama';
 import type { MealType } from '@/types';
 
 const MEALS: MealType[] = ['breakfast', 'brunch', 'lunch', 'dinner', 'dessert'];
@@ -41,7 +42,8 @@ export default function GenerateRecipesScreen() {
   const [pantryOnly, setPantryOnly] = useState(false);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [count, setCount] = useState(2);
+  const [error, setError] = useState<{ code: string; message: string } | null>(null);
   const [result, setResult] = useState<GenerateResult | null>(null);
 
   const allIngredients = [...pantryNames, ...extra];
@@ -67,9 +69,9 @@ export default function GenerateRecipesScreen() {
     setError(null);
     setResult(null);
     try {
-      setResult(await generateRecipes({ ingredients: chosen, mealType, servings, pantryOnly, note }, preferences));
+      setResult(await generateRecipes({ ingredients: chosen, mealType, servings, count, pantryOnly, note }, preferences));
     } catch (e) {
-      setError(e instanceof AiRecipeError ? e.message : 'Something went wrong. Please try again.');
+      setError(e instanceof AiRecipeError ? { code: e.code, message: e.message } : { code: 'error', message: 'Something went wrong. Please try again.' });
     } finally {
       setBusy(false);
     }
@@ -91,6 +93,13 @@ export default function GenerateRecipesScreen() {
           <SecondaryButton compact label="−" onPress={() => setServings(Math.max(1, servings - 1))} disabled={servings <= 1} />
           <Text style={s.servings} accessibilityLabel={`${servings} servings`}>{servings}</Text>
           <SecondaryButton compact label="+" onPress={() => setServings(Math.min(12, servings + 1))} disabled={servings >= 12} />
+        </View>
+
+        <SectionLabel style={{ marginTop: 18 }}>How many recipes</SectionLabel>
+        <View style={s.chips}>
+          {[1, 2, 3].map(n => (
+            <Chip key={n} label={String(n)} small selected={count === n} onPress={() => setCount(n)} />
+          ))}
         </View>
 
         <SectionLabel style={{ marginTop: 18 }}>Ingredients to use</SectionLabel>
@@ -134,17 +143,24 @@ export default function GenerateRecipesScreen() {
         <Text style={s.muted}>
           Your allergies and diets from Profile are always included. Every recipe is checked against them before it’s shown.
         </Text>
-        <PrimaryButton label={busy ? 'Writing recipes…' : 'Create recipes'} icon="magic" busy={busy} disabled={busy} onPress={run} style={{ marginTop: 14 }} />
+        <PrimaryButton label={busy ? 'Writing recipes…' : count === 1 ? 'Create a recipe' : `Create ${count} recipes`} icon="magic" busy={busy} disabled={busy} onPress={run} style={{ marginTop: 14 }} />
         {busy ? (
           <View style={[s.row, { marginTop: 12 }]}>
             <ActivityIndicator color={COLORS.darkNavy} />
-            <Text style={s.muted}>This usually takes 20–60 seconds.</Text>
+            <Text style={s.muted}>{usingLocalAi() ? `Writing with ${OLLAMA_MODEL} on your computer. This can take a minute or two.` : 'This usually takes 10–40 seconds.'}</Text>
           </View>
         ) : null}
 
         {error ? (
           <Card style={s.errorBox}>
-            <Text style={s.errorText} accessibilityRole="alert">{error}</Text>
+            <Text style={s.errorText} accessibilityRole="alert">{error.message}</Text>
+            {error.code === 'ollama_unreachable' || error.code === 'model_missing' ? (
+              <Text style={s.helpText}>
+                Developer setup: install Ollama from ollama.com, then run{'\n'}
+                <Text style={s.code}>ollama pull {OLLAMA_MODEL}</Text>{'\n'}
+                On a phone, start it with <Text style={s.code}>OLLAMA_HOST=0.0.0.0 ollama serve</Text> so the phone can reach it.
+              </Text>
+            ) : null}
             <SecondaryButton compact label="Try again" onPress={run} />
           </Card>
         ) : null}
@@ -191,6 +207,8 @@ const s = StyleSheet.create({
   muted: { fontSize: 13, color: COLORS.textMuted, lineHeight: 18, marginTop: 10 },
   errorBox: { marginTop: 16, gap: 10, borderColor: COLORS.redText, borderWidth: 1 },
   errorText: { fontSize: 14, color: COLORS.redText },
+  helpText: { fontSize: 13, color: COLORS.textDark, lineHeight: 20 },
+  code: { fontFamily: 'Courier', fontWeight: '700' },
   heldBox: { marginTop: 14, gap: 4 },
   heldTitle: { fontSize: 14, fontWeight: '700', color: COLORS.textDark, marginBottom: 2 },
   heldText: { fontSize: 13, color: COLORS.textDark, lineHeight: 18 },

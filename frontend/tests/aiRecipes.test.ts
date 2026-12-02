@@ -4,7 +4,7 @@ import { normalizeGeneratedRecipe, type WireLabels } from '../utils/aiRecipes';
 import { screenRecipesForUser, validateRecipe } from '../utils/recipeSafety';
 import type { UserPreferences } from '../types';
 
-const ctx = { mealType: 'dinner' as const, servings: 2, model: 'claude-opus-5-5', now: 1, index: 0 };
+const ctx = { mealType: 'dinner' as const, servings: 2, model: 'llama3.2', now: 1, index: 0 };
 const prefs = (over: Partial<UserPreferences> = {}): UserPreferences => ({
   name: '', dietary: [], avoidAllergens: [], maxCookMinutes: null, preferredDifficulty: null, householdSize: 2,
   favoriteTags: [], dislikedTags: [], spiceTolerance: null, cuisines: [], customAllergies: [], customAvoid: [],

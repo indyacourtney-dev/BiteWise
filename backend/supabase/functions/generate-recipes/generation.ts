@@ -1,8 +1,12 @@
-// backend/supabase/functions/generate-recipes/generation.ts
+// AI recipe generation, the pure half: clean up the request, build the
+// prompt and the JSON schema Ollama must answer in, and read the answer.
+// No network, no Deno/React Native globals.
 //
-// The pure half of AI recipe generation: clean up what the app sent, build
-// the prompt and the output schema, and read Claude's answer. No network,
-// no Deno globals, so it's unit-tested in generation.test.ts.
+// TWO IDENTICAL COPIES of this file exist and must stay byte-for-byte equal:
+//   backend/supabase/functions/generate-recipes/generation.ts  (Edge Function)
+//   frontend/utils/recipeGeneration.ts                          (app, direct-to-Ollama)
+// frontend/tests/recipeGenerationSync.test.ts fails if they drift.
+// Copy one over the other after editing.
 //
 // The vocabularies below (meal types, diet tags, allergens, pantry
 // categories) are the same ids as frontend/types/index.ts.
@@ -135,7 +139,9 @@ Write ingredient names the way a grocery list would: one plain, common ingredien
 
 Steps should be clear enough for a beginner: one action per step, with heat levels and times, and no step numbers.
 
-Be honest in claimedAllergens and claimedDietary, because the app checks them against its own ingredient list: list every allergen the recipe contains, and only the diets it truly fits. Give realistic times; use null when you can't estimate one. Nutrition is a per-serving estimate. plate is the rough share of the plate (percent) taken by produce, protein, carbs and healthy fats, adding up to 100.`;
+Be honest in claimedAllergens and claimedDietary, because the app checks them against its own ingredient list: list every allergen the recipe contains, and only the diets it truly fits. Give realistic times; use null when you can't estimate one. Nutrition is a per-serving estimate. plate is the rough share of the plate (percent) taken by produce, protein, carbs and healthy fats, adding up to 100.
+
+Reply with JSON only, no other text: an object with a "recipes" array, each recipe having exactly the fields of the JSON schema below. mealTypes, difficulty, vibe, ingredient category, claimedDietary and claimedAllergens must use only the allowed values.`;
 
 const list = (xs: string[], none = 'none') => (xs.length ? xs.join(', ') : none);
 
@@ -171,7 +177,7 @@ export function buildUserPrompt(r: GenerationRequest): string {
 }
 
 // ============================================
-// OUTPUT SCHEMA (structured outputs: every object closed, every field required)
+// OUTPUT SCHEMA (Ollama `format`: every object closed, every field required)
 // ============================================
 
 const str = { type: 'string' };
@@ -213,43 +219,66 @@ export const RECIPE_SCHEMA = obj({
 
 export const OUTPUT_SCHEMA = obj({ recipes: { type: 'array', items: RECIPE_SCHEMA } });
 
+/**
+ * The system prompt with the schema spelled out. Use this one: Ollama Cloud
+ * models ignore `format`, so the schema in the prompt is all they get, and
+ * local models follow `format` better when they can also read it.
+ */
+export const SYSTEM_PROMPT_WITH_SCHEMA = `${SYSTEM_PROMPT}
+
+JSON schema for your reply:
+${JSON.stringify(OUTPUT_SCHEMA)}`;
+
 // ============================================
 // READING THE ANSWER
 // ============================================
 
-export type FailureCode = 'refused' | 'incomplete' | 'malformed';
+export type FailureCode = 'incomplete' | 'malformed';
 
 export class GenerationError extends Error {
-  constructor(public code: FailureCode, message: string) {
+  code: FailureCode;
+  constructor(code: FailureCode, message: string) {
     super(message);
+    this.code = code;
   }
 }
 
-interface ContentLike { type: string; text?: string }
+/** Small local models sometimes wrap JSON in ``` fences or add a sentence first. */
+function jsonFrom(text: string): unknown {
+  const t = text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
+  try {
+    return JSON.parse(t);
+  } catch {
+    const start = t.search(/[[{]/);
+    const end = Math.max(t.lastIndexOf('}'), t.lastIndexOf(']'));
+    if (start < 0 || end <= start) throw new Error('no json');
+    return JSON.parse(t.slice(start, end + 1));
+  }
+}
 
 /**
- * The recipes from Claude's reply, as plain objects. Field-level checks
- * happen in the app (frontend/utils/aiRecipes.ts); here we only make sure
- * the reply is usable at all.
+ * The recipes from Ollama's reply (`message.content` of /api/chat), as plain
+ * objects. Field-level checks happen in the app (frontend/utils/aiRecipes.ts);
+ * here we only make sure the reply is usable at all.
+ * doneReason is Ollama's `done_reason` ('stop', 'length', ...).
  */
-export function readRecipes(stopReason: string | null, content: ContentLike[]): Record<string, unknown>[] {
-  if (stopReason === 'refusal') {
-    throw new GenerationError('refused', 'The AI declined this request. Try different ingredients or wording.');
-  }
-  if (stopReason === 'max_tokens') {
+export function readRecipes(doneReason: string | null | undefined, text: string): Record<string, unknown>[] {
+  if (doneReason === 'length') {
     throw new GenerationError('incomplete', 'The AI ran out of room before finishing. Try asking for fewer recipes.');
   }
-  const text = content.filter(b => b.type === 'text' && typeof b.text === 'string').map(b => b.text).join('');
   let parsed: unknown;
   try {
-    parsed = JSON.parse(text);
+    parsed = jsonFrom(typeof text === 'string' ? text : '');
   } catch {
     throw new GenerationError('malformed', 'The AI sent back something that wasn’t a recipe.');
   }
-  if (!isObj(parsed) || !Array.isArray(parsed.recipes)) {
-    throw new GenerationError('malformed', 'The AI sent back something that wasn’t a recipe.');
-  }
-  return parsed.recipes.filter(isObj).slice(0, MAX_RECIPES);
+  // Accept { recipes: [...] }, a bare array, or a single recipe object.
+  const list = Array.isArray(parsed) ? parsed
+    : isObj(parsed) && Array.isArray(parsed.recipes) ? parsed.recipes
+    : isObj(parsed) && typeof parsed.name === 'string' && Array.isArray(parsed.ingredients) ? [parsed]
+    : null;
+  if (!list) throw new GenerationError('malformed', 'The AI sent back something that wasn’t a recipe.');
+  return list.filter(isObj).slice(0, MAX_RECIPES);
 }
 
 /** Ingredient names from one generated recipe, for the catalog check. */

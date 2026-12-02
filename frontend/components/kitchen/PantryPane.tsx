@@ -2,7 +2,7 @@
 //
 // What's in your kitchen, saved to your account (AppContext keeps a local
 // copy; lib/kitchenSync.ts syncs it). Turning it into meals is Cook with my
-// pantry (app/cookWithPantry.tsx); buying more is the Grocery tab.
+// pantry (app/cookWithPantry.tsx) or a new AI recipe (app/generateRecipes.tsx); buying more is the Grocery tab.
 //
 // The screen is built to be read at a glance and to need as few taps as
 // possible:
@@ -167,6 +167,19 @@ export default function PantryPane({ header, onSwitch }: { header: React.ReactNo
                 <Text style={styles.cookBtnText}>What can I make?</Text>
               </TouchableOpacity>
             </View>
+            <TouchableOpacity
+              style={styles.aiBtn}
+              onPress={() => router.push('/generateRecipes')}
+              accessibilityRole="button"
+              accessibilityLabel="Generate a new recipe from what you have with AI"
+            >
+              <FontAwesome name="magic" size={14} color={COLORS.goldYellow} />
+              <View style={{ flex: 1 }}>
+                <Text style={styles.aiBtnTitle}>Generate a recipe from what I have</Text>
+                <Text style={styles.aiBtnSub}>A brand-new recipe, written by AI and checked for your allergies</Text>
+              </View>
+              <FontAwesome name="chevron-right" size={12} color={COLORS.goldYellow} />
+            </TouchableOpacity>
             <View style={styles.glanceRow}>
               <GlanceStat
                 icon="shopping-cart"
@@ -501,6 +514,12 @@ const styles = StyleSheet.create({
   cookBtn: { height: 40, paddingHorizontal: 14, borderRadius: 20, backgroundColor: COLORS.goldYellow, flexDirection: 'row', alignItems: 'center', gap: 8 },
   cookBtnText: { fontSize: 13, fontWeight: '800', color: COLORS.darkNavy },
   glanceRow: { flexDirection: 'row', gap: 8, marginTop: 14 },
+  aiBtn: {
+    flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 12, paddingVertical: 10, paddingHorizontal: 12,
+    borderRadius: 14, borderWidth: 1, borderColor: 'rgba(255,255,255,0.18)', backgroundColor: 'rgba(255,255,255,0.06)',
+  },
+  aiBtnTitle: { fontSize: 14, fontWeight: '800', color: COLORS.cardWhite },
+  aiBtnSub: { fontSize: 12, color: COLORS.navyMuted, marginTop: 2 },
   stat: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 11, paddingHorizontal: 12, borderRadius: 16, minHeight: 48 },
   statText: { flex: 1, fontSize: 13, fontWeight: '600', lineHeight: 17 },
   statNum: { fontWeight: '800', fontSize: 15 },

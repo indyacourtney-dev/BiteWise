@@ -107,43 +107,52 @@ npm run db:seed                 # send the updated recipes to Supabase
 
 ## AI recipes ("Create with AI")
 
-The app can ask Claude to write new recipes from the user's ingredients, meal, number of people and preferences. Open it from Home → **Create with AI**, or from **Cook with my pantry**.
+The app asks an [Ollama Cloud](https://ollama.com) model, through the `generate-recipes` Edge Function, to write new recipes from the user's ingredients, meal, number of people and preferences. Users install nothing. Open it from Kitchen → **Generate a recipe from what I have**, Home → **Create with AI**, or **Cook with my pantry**.
 
 ### Which model, and why
 
 | | Choice |
 |---|---|
-| Model | **Claude Opus 5.5** (`claude-opus-5-5`) through the Anthropic API, official TypeScript SDK (`npm:@anthropic-ai/sdk`) |
-| Structured data | Structured outputs (`output_config.format` with a JSON schema in `functions/generate-recipes/generation.ts`). Every reply has the same fields: name, description, ingredients with quantities, steps, servings, times, nutrition, plate, claimed diets and allergens. |
-| Cost | $4 per million input tokens, $20 per million output tokens. One request (up to 3 recipes) is roughly 1–2K tokens in and 3–6K out, so about **5–12 cents**. This is an estimate; check `usage` in the Anthropic Console once it's live. |
-| Response time | Not measured yet. Expect tens of seconds for three recipes. Effort is set to `low` to keep it quick. The app waits up to 120 s and the function up to 110 s. |
-| Cheaper options | Set the `BITEWISE_AI_MODEL` secret. `claude-sonnet-5-5` costs about half ($2 / $10). `claude-haiku-5-5` costs about 1/40 ($0.10 / $0.50), but it has no server-side fallback if a request is declined. Recipes still go through the same safety checks whichever model you pick. |
-| Refusals | `fallbacks: "default"` (beta `server-side-fallback-2026-07-01`): if a safety classifier declines, the API retries on Anthropic's recommended fallback model. |
-
-### How the app talks to it
-
-```
-app (lib/aiRecipesApi.ts)
-  → supabase.functions.invoke('generate-recipes', { ingredients, mealType, servings, count, pantryOnly, note, preferences })
-      Edge Function: checks the sign-in, hourly limit (BITEWISE_AI_HOURLY_LIMIT, default 20),
-      calls Claude, then labels each recipe with analyze_ingredients() (same catalog and rules as shared recipes)
-  ← { recipes: [{ recipe, labels }], model }   or   { error: { code, message } }
-app: normalizes each recipe (utils/aiRecipes.ts), runs the safety check (utils/recipeSafety.ts),
-     shows only the safe ones and lists the rest with the reason they were held back
-```
-
-- **Unverified until checked.** The AI's own diet and allergen claims are stored as `recipe.ai.claimedDietary` / `claimedAllergens` and shown as unverified. The labels the safety check uses come from the ingredient catalog. Allergens can only be added to (the AI's admitted allergens are included), never removed. If the catalog check fails, the recipe counts as unverified and is held back from anyone with allergies or diet rules.
-- **Failures never crash the app.** A declined request, a cut-off or unreadable reply, a timeout, a missing key, or the hourly limit all come back as an `error.code` with a message the screen shows. A recipe missing its name, ingredients or steps is dropped and counted.
-- **Where generated recipes live.** They aren't saved to the database. The phone keeps the last 40 (AsyncStorage) so the recipe screen can open them.
+| Model | **`gpt-oss:20b`** on Ollama Cloud: one of the cheapest cloud models, and good at following a JSON format. Change it with the `OLLAMA_MODEL` secret (see https://ollama.com/search?c=cloud). |
+| Cost | Ollama Cloud has **no free tier** (as of Dec 2026). The $0 "Pay as you go" plan charges per token from prepaid usage credits; Pro ($20/mo) includes $60 of credits. See https://ollama.com/pricing. Each user is limited to `BITEWISE_AI_HOURLY_LIMIT` requests per hour (default 20) to cap spending. If credits run out, users see "AI recipes are taking a break" and nothing crashes. |
+| Structured data | Ollama Cloud doesn't support `format` with a JSON schema, so the schema is written into the system prompt (`SYSTEM_PROMPT_WITH_SCHEMA` in `generation.ts`), and the reply parser copes with the code fences and chatter models sometimes add. With your own Ollama server, set `OLLAMA_STRUCTURED=true` (the default for non-cloud URLs) to also send the schema as `format`. |
+| Safety | The labels the safety check uses come from the ingredient catalog, never from the model's claims. |
 
 ### Setup (once), from `backend/`
 
 ```bash
-npx supabase secrets set ANTHROPIC_API_KEY=sk-ant-...     # from console.anthropic.com
-npx supabase db push                                       # adds analyze_ingredients + the rate-limit table
+# 1. Ollama account: https://ollama.com/signin, add usage credits or a plan at https://ollama.com/pricing,
+#    then create an API key at https://ollama.com/settings/keys
+npx supabase secrets set OLLAMA_API_KEY=...            # optional: OLLAMA_MODEL=gpt-oss:20b
+npx supabase db push                                    # analyze_ingredients + the rate-limit table
 npx supabase functions deploy generate-recipes
-npx deno test supabase/functions/generate-recipes/         # optional: the function's own tests
+npx deno test supabase/functions/generate-recipes/      # optional: the function's own tests
 ```
+
+To use your own Ollama server instead of Ollama Cloud, also set `OLLAMA_URL=https://your-ollama-host` (the API key is then optional).
+
+### How the app talks to it
+
+```
+Server (default; what users get)
+app (lib/aiRecipesApi.ts)
+  → supabase.functions.invoke('generate-recipes', { ingredients, mealType, servings, count, pantryOnly, note, preferences })
+      Edge Function: checks the sign-in, hourly limit, calls Ollama at OLLAMA_URL (default https://ollama.com),
+      then labels each recipe with analyze_ingredients() (same catalog and rules as shared recipes)
+  ← { recipes: [{ recipe, labels }], model }   or   { error: { code, message } }
+
+Direct (developers only: set EXPO_PUBLIC_OLLAMA_URL in frontend/.env)
+app (lib/ollama.ts) → POST {EXPO_PUBLIC_OLLAMA_URL}/api/chat on your own computer (free, e.g. llama3.2)
+                    → supabase.rpc('analyze_ingredients')
+
+Both: normalize each recipe (utils/aiRecipes.ts), run the safety check (utils/recipeSafety.ts),
+      show only the safe ones and list the rest with the reason they were held back
+```
+
+- **One prompt, two copies.** `functions/generate-recipes/generation.ts` and `frontend/utils/recipeGeneration.ts` are the same file (prompt, schema, request cleanup, reply parser). `frontend/tests/recipeGenerationSync.test.ts` fails if they differ; after editing one, copy it over the other.
+- **Unverified until checked.** The AI's own diet and allergen claims are stored as `recipe.ai.claimedDietary` / `claimedAllergens` and shown as unverified. Allergens can only be added to (the AI's admitted allergens are included), never removed. If the catalog check fails, the recipe counts as unverified and is held back from anyone with allergies or diet rules.
+- **Failures never crash the app.** No credits, a missing key or model, a cut-off or unreadable reply, a timeout, or the hourly limit all come back as an error code with a short message the screen shows. A recipe missing its name, ingredients or steps is dropped and counted.
+- **Where generated recipes live.** They aren't saved to the database. The phone keeps the last 40 (AsyncStorage) so the recipe screen can open them.
 
 ## Improving the ingredient matcher
 

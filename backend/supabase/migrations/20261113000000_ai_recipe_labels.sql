@@ -1,6 +1,7 @@
 -- AI-generated recipes: allergen and diet labels from the ingredient catalog.
 --
--- The generate-recipes Edge Function asks Claude for recipes. Claude also
+-- The app (or the generate-recipes Edge Function) asks an Ollama model for
+-- recipes. The model also
 -- says which diets a recipe fits and which allergens it has, but those are
 -- claims, not checks. Before a generated recipe reaches the app, its
 -- ingredient names are run through this function: the same catalog

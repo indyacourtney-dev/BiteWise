@@ -57,22 +57,27 @@ Deno.test('schema: every object is closed and lists all its fields as required',
   walk(OUTPUT_SCHEMA);
 });
 
-Deno.test('readRecipes handles refusals, truncation and junk', () => {
+Deno.test('readRecipes handles truncation and junk', () => {
   const code = (fn: () => unknown) => {
     try { fn(); } catch (e) { return e instanceof GenerationError ? e.code : 'other'; }
     return 'none';
   };
-  assertEquals(code(() => readRecipes('refusal', [])), 'refused');
-  assertEquals(code(() => readRecipes('max_tokens', [{ type: 'text', text: '{"recipes":[' }])), 'incomplete');
-  assertEquals(code(() => readRecipes('end_turn', [{ type: 'text', text: 'Here you go!' }])), 'malformed');
-  assertEquals(code(() => readRecipes('end_turn', [{ type: 'text', text: '{"meals":[]}' }])), 'malformed');
-  assertEquals(code(() => readRecipes('end_turn', [])), 'malformed');
+  assertEquals(code(() => readRecipes('length', '{"recipes":[')), 'incomplete');
+  assertEquals(code(() => readRecipes('stop', 'Here you go!')), 'malformed');
+  assertEquals(code(() => readRecipes('stop', '{"meals":[]}')), 'malformed');
+  assertEquals(code(() => readRecipes('stop', '')), 'malformed');
 });
 
 Deno.test('readRecipes keeps only objects, at most three', () => {
   const text = JSON.stringify({ recipes: [{ name: 'a' }, 'b', null, { name: 'c' }, { name: 'd' }, { name: 'e' }] });
-  const out = readRecipes('end_turn', [{ type: 'thinking' }, { type: 'text', text }]);
-  assertEquals(out.map(r => r.name), ['a', 'c', 'd']);
+  assertEquals(readRecipes('stop', text).map(r => r.name), ['a', 'c', 'd']);
+});
+
+Deno.test('readRecipes tolerates fences, chatter, bare arrays and single recipes', () => {
+  assertEquals(readRecipes('stop', '```json\n{"recipes":[{"name":"a"}]}\n```').map(r => r.name), ['a']);
+  assertEquals(readRecipes('stop', 'Sure! {"recipes":[{"name":"b"}]} Enjoy').map(r => r.name), ['b']);
+  assertEquals(readRecipes('stop', '[{"name":"c"}]').map(r => r.name), ['c']);
+  assertEquals(readRecipes('stop', '{"name":"d","ingredients":[]}').map(r => r.name), ['d']);
 });
 
 Deno.test('ingredientNames skips bad lines', () => {

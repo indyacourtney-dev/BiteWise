@@ -1,29 +1,33 @@
 // backend/supabase/functions/generate-recipes/index.ts
 //
-// Writes new recipes with Claude from what the user has and likes, and
-// labels them with allergens and diets from the BiteWise ingredient catalog.
-// The app (frontend/lib/aiRecipesApi.ts) turns the answer into Recipe
-// objects and runs every one through the safety check
-// (frontend/utils/recipeSafety.ts) before showing it.
+// Writes new recipes with an Ollama model (Ollama Cloud by default,
+// gpt-oss:20b) from what the user has and likes, and labels them with
+// allergens and diets from the BiteWise ingredient catalog. The app
+// (frontend/lib/aiRecipesApi.ts) turns the answer into Recipe objects and
+// runs every one through the safety check (frontend/utils/recipeSafety.ts).
 //
-// The API key lives only here (a Supabase secret), never in the app.
+// This is the path the app uses by default, so phones need nothing installed.
+// (Developers can point the app straight at a local Ollama instead with
+// EXPO_PUBLIC_OLLAMA_URL; see backend/README.md "AI recipes".)
 //
-// Setup, from backend/ (see backend/README.md "AI recipes"):
-//   npx supabase secrets set ANTHROPIC_API_KEY=sk-ant-...
+// Setup, from backend/:
+//   npx supabase secrets set OLLAMA_API_KEY=...    # https://ollama.com/settings/keys
 //   npx supabase db push                       # analyze_ingredients + rate-limit table
 //   npx supabase functions deploy generate-recipes
-// Optional secrets: BITEWISE_AI_MODEL (default claude-opus-5-5),
-//   BITEWISE_AI_EFFORT (default low), BITEWISE_AI_HOURLY_LIMIT (default 20).
+// Optional secrets: OLLAMA_MODEL (default gpt-oss:20b), OLLAMA_URL (default
+//   https://ollama.com; set it to use your own Ollama server instead),
+//   OLLAMA_STRUCTURED (true/false: send the JSON schema as `format`;
+//   default false for Ollama Cloud, which doesn't support it, true otherwise),
+//   BITEWISE_AI_HOURLY_LIMIT (default 20).
 //
 // Request:  POST { ingredients, mealType, servings, count?, pantryOnly?, note?, preferences }
 // Response: 200 { recipes: [{ recipe, labels }], model }
 //           4xx/5xx { error: { code, message } }
 
-import Anthropic from 'npm:@anthropic-ai/sdk@^1.6.0';
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 import {
-  GenerationError, OUTPUT_SCHEMA, RequestError, SYSTEM_PROMPT,
+  GenerationError, OUTPUT_SCHEMA, RequestError, SYSTEM_PROMPT_WITH_SCHEMA,
   buildUserPrompt, ingredientNames, parseRequest, readRecipes,
 } from './generation.ts';
 
@@ -37,11 +41,13 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const fail = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
 
-const MODEL = Deno.env.get('BITEWISE_AI_MODEL') || 'claude-opus-5-5';
-const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
-type Effort = (typeof EFFORTS)[number];
-const envEffort = Deno.env.get('BITEWISE_AI_EFFORT') as Effort | undefined;
-const EFFORT: Effort = envEffort && EFFORTS.includes(envEffort) ? envEffort : 'low';
+const MODEL = Deno.env.get('OLLAMA_MODEL') || 'gpt-oss:20b';
+const OLLAMA_URL = (Deno.env.get('OLLAMA_URL') || 'https://ollama.com').replace(/\/+$/, '').replace(/\/api$/, '');
+const OLLAMA_API_KEY = Deno.env.get('OLLAMA_API_KEY') || '';
+const IS_OLLAMA_CLOUD = /^https:\/\/(www\.)?ollama\.com$/i.test(OLLAMA_URL);
+const envStructured = Deno.env.get('OLLAMA_STRUCTURED');
+const STRUCTURED = envStructured ? envStructured === 'true' : !IS_OLLAMA_CLOUD;
+const TIMEOUT_MS = 110_000;
 const HOURLY_LIMIT = Number(Deno.env.get('BITEWISE_AI_HOURLY_LIMIT')) || 20;
 
 /** Allergen/diet labels from the catalog, or 'unavailable' if that check failed. */
@@ -75,9 +81,8 @@ Deno.serve(async req => {
 
   const url = Deno.env.get('SUPABASE_URL');
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
-  const apiKey = Deno.env.get('ANTHROPIC_API_KEY');
   if (!url || !serviceKey) return fail(500, 'not_configured', 'Server is missing its Supabase settings');
-  if (!apiKey) return fail(503, 'not_configured', 'AI recipes aren’t set up on this server yet');
+  if (IS_OLLAMA_CLOUD && !OLLAMA_API_KEY) return fail(503, 'not_configured', 'AI recipes aren’t set up on this server yet');
 
   // ---- who's asking ----
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
@@ -95,7 +100,7 @@ Deno.serve(async req => {
     return fail(400, 'bad_request', e instanceof RequestError ? e.message : 'Send a JSON body');
   }
 
-  // ---- hourly limit (each call costs money) ----
+  // ---- hourly limit (keeps one user from hogging the model) ----
   const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   const { count } = await admin
     .from('ai_generation_requests')
@@ -109,47 +114,67 @@ Deno.serve(async req => {
   const markLog = (ok: boolean) =>
     logRow ? admin.from('ai_generation_requests').update({ ok }).eq('id', logRow.id).then(() => {}, () => {}) : Promise.resolve();
 
-  // ---- ask Claude ----
-  const client = new Anthropic({ apiKey, timeout: 110_000, maxRetries: 1 });
+  // ---- ask Ollama ----
   let recipes: Record<string, unknown>[];
   let servedBy = MODEL;
+  const abort = new AbortController();
+  const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
   try {
-    const response = await client.beta.messages.create({
-      model: MODEL,
-      max_tokens: 16000,
-      // If a safety classifier declines, retry on Anthropic's recommended model.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
-      output_config: { effort: EFFORT, format: { type: 'json_schema', schema: OUTPUT_SCHEMA } },
-      system: SYSTEM_PROMPT,
-      messages: [{ role: 'user', content: buildUserPrompt(request) }],
+    const res = await fetch(`${OLLAMA_URL}/api/chat`, {
+      method: 'POST',
+      signal: abort.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        ...(OLLAMA_API_KEY ? { Authorization: `Bearer ${OLLAMA_API_KEY}` } : {}),
+      },
+      body: JSON.stringify({
+        model: MODEL,
+        stream: false,
+        // Ollama Cloud ignores a schema here; the prompt carries it too, and readRecipes copes with chatter.
+        ...(STRUCTURED ? { format: OUTPUT_SCHEMA } : {}),
+        options: { temperature: 0.6, num_ctx: 8192, num_predict: 6000 },
+        messages: [
+          { role: 'system', content: SYSTEM_PROMPT_WITH_SCHEMA },
+          { role: 'user', content: buildUserPrompt(request) },
+        ],
+      }),
     });
-    servedBy = response.model;
-    recipes = readRecipes(response.stop_reason, response.content);
+    if (!res.ok) {
+      const detail = await res.text().catch(() => '');
+      console.error('[generate-recipes] Ollama error', res.status, detail.slice(0, 300));
+      await markLog(false);
+      if (res.status === 401 || res.status === 403) {
+        return fail(503, 'not_configured', 'AI recipes aren’t set up correctly on this server');
+      }
+      if (res.status === 402) {
+        console.error('[generate-recipes] Ollama account is out of usage credits');
+        return fail(503, 'ai_unavailable', 'AI recipes are taking a break right now. Try again later.');
+      }
+      if (res.status === 404) {
+        return fail(503, 'not_configured', `The AI model "${MODEL}" isn’t installed on the Ollama server`);
+      }
+      if (res.status === 429 || res.status === 503) {
+        return fail(503, 'ai_busy', 'The AI is busy right now. Try again in a minute.');
+      }
+      return fail(502, 'ai_unavailable', 'The AI couldn’t make recipes right now. Try again.');
+    }
+    const body = await res.json();
+    servedBy = typeof body?.model === 'string' ? body.model : MODEL;
+    recipes = readRecipes(body?.done_reason, body?.message?.content ?? '');
   } catch (e) {
     await markLog(false);
-    if (e instanceof GenerationError) {
-      return fail(e.code === 'refused' ? 422 : 502, e.code, e.message);
-    }
-    if (e instanceof Anthropic.RateLimitError) {
-      return fail(503, 'ai_busy', 'The AI is busy right now. Try again in a minute.');
-    }
-    if (e instanceof Anthropic.AuthenticationError || e instanceof Anthropic.PermissionDeniedError) {
-      console.error('[generate-recipes] Anthropic key rejected', e.status);
-      return fail(503, 'not_configured', 'AI recipes aren’t set up correctly on this server');
-    }
-    if (e instanceof Anthropic.APIConnectionTimeoutError) {
+    if (e instanceof GenerationError) return fail(502, e.code, e.message);
+    if (e instanceof DOMException && e.name === 'AbortError') {
       return fail(504, 'ai_timeout', 'The AI took too long. Try asking for fewer recipes.');
     }
-    if (e instanceof Anthropic.APIConnectionError) {
+    if (e instanceof TypeError) {
+      console.error('[generate-recipes] could not reach Ollama', e.message);
       return fail(502, 'ai_unavailable', 'Couldn’t reach the AI. Try again.');
-    }
-    if (e instanceof Anthropic.APIError) {
-      console.error('[generate-recipes] Anthropic API error', e.status, e.message);
-      return fail(502, 'ai_unavailable', 'The AI couldn’t make recipes right now. Try again.');
     }
     console.error('[generate-recipes] unexpected error', e);
     return fail(500, 'server_error', 'Something went wrong making recipes');
+  } finally {
+    clearTimeout(timer);
   }
 
   if (recipes.length === 0) {
