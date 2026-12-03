@@ -1,6 +1,6 @@
 // components/ShareToRoomModal.tsx
 //
-// "Share to a chat room": lists the rooms the user has joined and posts
+// "Share to a chat": lists the private groups and rooms the user has joined and posts
 // the recipe there as a card (Task 1.7).
 
 import React, { useEffect, useState } from 'react';
@@ -27,7 +27,7 @@ export default function ShareToRoomModal({ visible, recipe, onClose, onShared }:
     setError(null);
     setNote('');
     listRooms()
-      .then(all => setRooms(all.filter(r => r.joined)))
+      .then(all => setRooms(all.filter(r => r.joined).sort((a, b) => Number(a.isPublic) - Number(b.isPublic))))
       .catch(e => setError(e.message));
   }, [visible]);
 
@@ -65,7 +65,7 @@ export default function ShareToRoomModal({ visible, recipe, onClose, onShared }:
           {rooms?.map(room => (
             <TouchableOpacity key={room.id} style={styles.room} onPress={() => share(room)} disabled={!!sending}>
               <Text style={styles.roomEmoji}>{room.emoji}</Text>
-              <Text style={styles.roomName}>{room.name}</Text>
+              <Text style={styles.roomName}>{room.name}{room.isPublic ? "" : "  🔒"}</Text>
               {sending === room.id ? <ActivityIndicator color={COLORS.darkNavy} /> : null}
             </TouchableOpacity>
           ))}

@@ -140,11 +140,13 @@ export const HELP_TOPICS: Record<HelpTopicId, HelpTopic> = {
   },
   community: {
     id: 'community', title: 'Community', emoji: '💬', icon: 'comments', tone: 'yellow', where: 'Community tab',
-    summary: 'Home recipes from other people, reviews, and rooms to talk food.',
+    summary: 'Home recipes from other people, reviews, open rooms to talk food, and private groups for just your people.',
     steps: [
       'Share a recipe of your own — it’s checked against your allergies like any other.',
       'Rate and review what you cooked; your reviews teach the app your taste.',
       'Join a room to swap ideas, and send a recipe straight into the chat.',
+      'Start a private group for your roommates, family or team. Only people you add, or who have the group’s code, can see it.',
+      'Got a code from a friend? Tap “Join with a code”. Press and hold a message to report or delete it.',
     ],
   },
   drinks: {

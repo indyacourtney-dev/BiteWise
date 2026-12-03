@@ -106,6 +106,7 @@ function RootLayoutNav() {
               <Stack.Screen name="tour" options={{ gestureEnabled: false }} />
               <Stack.Screen name="shareRecipe" options={{ presentation: 'modal' }} />
               <Stack.Screen name="chat/[roomId]" />
+              <Stack.Screen name="groupInfo/[roomId]" />
             </Stack>
             <ChefAssistant />
           </AuthAndOnboardingGate>
