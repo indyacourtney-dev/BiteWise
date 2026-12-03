@@ -1,6 +1,6 @@
 // lib/aiRecipesApi.ts — "Create with AI".
 //
-// Asks an Ollama model for new recipes, labels them with the ingredient
+// Asks AI (Gemini by default) for new recipes, labels them with the ingredient
 // catalog (analyze_ingredients in Supabase),
 // turns the answer into Recipe objects (utils/aiRecipes.ts), and sorts them with
 // the same safety check every suggestion uses (utils/recipeSafety.ts):
@@ -9,7 +9,7 @@
 //
 // Two paths, same result:
 //   * server (default; what users get): the generate-recipes Edge Function
-//     calls Ollama Cloud and the catalog. Nothing to install on the phone.
+//     calls Gemini (providers.ts) and the catalog. Nothing to install on the phone.
 //   * direct (developers only, when EXPO_PUBLIC_OLLAMA_URL is set): the app
 //     calls an Ollama running on your computer (lib/ollama.ts), then the
 //     catalog RPC. Handy for trying prompts without spending cloud credits.

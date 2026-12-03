@@ -1,8 +1,8 @@
 // app/generateRecipes.tsx — "Create with AI".
 //
 // The user picks the meal, how many people, and which ingredients to use
-// (their pantry is filled in), and an Ollama model writes one to three
-// recipes (lib/aiRecipesApi.ts; Ollama Cloud through the BiteWise server). Only recipes that pass the safety check are shown
+// (their pantry is filled in), and AI (Gemini, via the BiteWise server) writes one to three
+// recipes (lib/aiRecipesApi.ts). Only recipes that pass the safety check are shown
 // as suggestions; anything held back is listed with the reason, so nothing
 // unchecked is ever presented as suitable.
 

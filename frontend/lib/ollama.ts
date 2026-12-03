@@ -1,7 +1,7 @@
 // lib/ollama.ts — talk to a LOCAL Ollama server from the app (developers only).
 //
 // Users never need this: the app normally goes through the generate-recipes
-// Edge Function, which uses Ollama Cloud. Set EXPO_PUBLIC_OLLAMA_URL in
+// Edge Function, which uses Gemini. Set EXPO_PUBLIC_OLLAMA_URL in
 // frontend/.env to try prompts against Ollama on your own computer instead:
 //
 //   ollama pull llama3.2

@@ -107,29 +107,32 @@ npm run db:seed                 # send the updated recipes to Supabase
 
 ## AI recipes ("Create with AI")
 
-The app asks an [Ollama Cloud](https://ollama.com) model, through the `generate-recipes` Edge Function, to write new recipes from the user's ingredients, meal, number of people and preferences. Users install nothing. Open it from Kitchen → **Generate a recipe from what I have**, Home → **Create with AI**, or **Cook with my pantry**.
+The app asks Google **Gemini**, through the `generate-recipes` Edge Function, to write new recipes from the user's ingredients, meal, number of people and preferences. Users install nothing. Open it from Kitchen → **Generate a recipe from what I have**, Home → **Create with AI**, or **Cook with my pantry**.
 
 ### Which model, and why
 
 | | Choice |
 |---|---|
-| Model | **`gpt-oss:20b`** on Ollama Cloud: one of the cheapest cloud models, and good at following a JSON format. Change it with the `OLLAMA_MODEL` secret (see https://ollama.com/search?c=cloud). |
-| Cost | Ollama Cloud has **no free tier** (as of Dec 2026). The $0 "Pay as you go" plan charges per token from prepaid usage credits; Pro ($20/mo) includes $60 of credits. See https://ollama.com/pricing. Each user is limited to `BITEWISE_AI_HOURLY_LIMIT` requests per hour (default 20) to cap spending. If credits run out, users see "AI recipes are taking a break" and nothing crashes. |
-| Structured data | Ollama Cloud doesn't support `format` with a JSON schema, so the schema is written into the system prompt (`SYSTEM_PROMPT_WITH_SCHEMA` in `generation.ts`), and the reply parser copes with the code fences and chatter models sometimes add. With your own Ollama server, set `OLLAMA_STRUCTURED=true` (the default for non-cloud URLs) to also send the schema as `format`. |
+| Model | **`gemini-3.5-flash-lite`** (stable, no shutdown date announced as of Dec 2026). Change it with the `GEMINI_MODEL` secret. |
+| Cost | Free tier available. Free-tier limits are **per Google Cloud project** (shared by all users), not per user; see your live numbers at https://aistudio.google.com/rate-limit. Paid: $0.30 per 1M input tokens, $2.50 per 1M output (https://aistudio.google.com/docs/pricing). One request is roughly 2–3K tokens in and 1–4K out, so well under a cent. On the free tier Google may use requests to improve its products; on paid it doesn't. |
+| Token use | Thinking is "minimal" by default on this model, so almost every token goes into the recipes. Each call logs its token counts (`gemini tokens`) in the function logs. |
+| Structured data | `responseMimeType: application/json` plus `responseJsonSchema` (the schema in `generation.ts`). If the API ever rejects the schema, the function retries once without it; the schema is also in the system prompt and the reply parser copes with loose JSON. |
+| Limits | Each user can make `BITEWISE_AI_HOURLY_LIMIT` requests per hour (default 20). When the project's Gemini quota is used up, users see "Lots of people are making recipes right now" and nothing crashes. |
 | Safety | The labels the safety check uses come from the ingredient catalog, never from the model's claims. |
 
 ### Setup (once), from `backend/`
 
 ```bash
-# 1. Ollama account: https://ollama.com/signin, add usage credits or a plan at https://ollama.com/pricing,
-#    then create an API key at https://ollama.com/settings/keys
-npx supabase secrets set OLLAMA_API_KEY=...            # optional: OLLAMA_MODEL=gpt-oss:20b
+# Create a key (Google account): https://aistudio.google.com/apikey
+npx supabase login
+npx supabase link --project-ref jlqlplmqnisminaovbre
+npx supabase secrets set GEMINI_API_KEY=...
 npx supabase db push                                    # analyze_ingredients + the rate-limit table
 npx supabase functions deploy generate-recipes
-npx deno test supabase/functions/generate-recipes/      # optional: the function's own tests
+npx deno test supabase/functions/generate-recipes/      # optional: the function's tests (no key needed)
 ```
 
-To use your own Ollama server instead of Ollama Cloud, also set `OLLAMA_URL=https://your-ollama-host` (the API key is then optional).
+**Ollama instead of Gemini:** set `AI_PROVIDER=ollama` and `OLLAMA_API_KEY` (Ollama Cloud, paid per token, no free tier as of Dec 2026), optionally `OLLAMA_MODEL` (default `gpt-oss:20b`) and `OLLAMA_URL` (your own server). Ollama Cloud doesn't support schema-constrained output, so the schema travels in the prompt only.
 
 ### How the app talks to it
 
@@ -137,7 +140,7 @@ To use your own Ollama server instead of Ollama Cloud, also set `OLLAMA_URL=http
 Server (default; what users get)
 app (lib/aiRecipesApi.ts)
   → supabase.functions.invoke('generate-recipes', { ingredients, mealType, servings, count, pantryOnly, note, preferences })
-      Edge Function: checks the sign-in, hourly limit, calls Ollama at OLLAMA_URL (default https://ollama.com),
+      Edge Function: checks the sign-in, hourly limit, calls Gemini (or Ollama) in providers.ts,
       then labels each recipe with analyze_ingredients() (same catalog and rules as shared recipes)
   ← { recipes: [{ recipe, labels }], model }   or   { error: { code, message } }
 

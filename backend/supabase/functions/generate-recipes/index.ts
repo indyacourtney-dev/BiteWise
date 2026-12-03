@@ -1,24 +1,24 @@
 // backend/supabase/functions/generate-recipes/index.ts
 //
-// Writes new recipes with an Ollama model (Ollama Cloud by default,
-// gpt-oss:20b) from what the user has and likes, and labels them with
-// allergens and diets from the BiteWise ingredient catalog. The app
-// (frontend/lib/aiRecipesApi.ts) turns the answer into Recipe objects and
-// runs every one through the safety check (frontend/utils/recipeSafety.ts).
+// Writes new recipes with AI from what the user has and likes, and labels
+// them with allergens and diets from the BiteWise ingredient catalog. The
+// app (frontend/lib/aiRecipesApi.ts) turns the answer into Recipe objects
+// and runs every one through the safety check (frontend/utils/recipeSafety.ts).
+// Phones need nothing installed: this function is the default path.
 //
-// This is the path the app uses by default, so phones need nothing installed.
-// (Developers can point the app straight at a local Ollama instead with
-// EXPO_PUBLIC_OLLAMA_URL; see backend/README.md "AI recipes".)
+// Model: Google Gemini gemini-3.5-flash-lite (free tier available, cheapest
+// paid). The call itself lives in providers.ts; Ollama is also supported.
 //
 // Setup, from backend/:
-//   npx supabase secrets set OLLAMA_API_KEY=...    # https://ollama.com/settings/keys
-//   npx supabase db push                       # analyze_ingredients + rate-limit table
+//   npx supabase secrets set GEMINI_API_KEY=...   # https://aistudio.google.com/apikey
+//   npx supabase db push                          # analyze_ingredients + rate-limit table
 //   npx supabase functions deploy generate-recipes
-// Optional secrets: OLLAMA_MODEL (default gpt-oss:20b), OLLAMA_URL (default
-//   https://ollama.com; set it to use your own Ollama server instead),
-//   OLLAMA_STRUCTURED (true/false: send the JSON schema as `format`;
-//   default false for Ollama Cloud, which doesn't support it, true otherwise),
-//   BITEWISE_AI_HOURLY_LIMIT (default 20).
+// Optional secrets:
+//   GEMINI_MODEL (default gemini-3.5-flash-lite)
+//   BITEWISE_AI_HOURLY_LIMIT (default 20 per user)
+//   AI_PROVIDER=ollama to use Ollama instead, with OLLAMA_API_KEY,
+//     OLLAMA_MODEL (default gpt-oss:20b), OLLAMA_URL (default https://ollama.com),
+//     OLLAMA_STRUCTURED (send the schema as `format`; default off for Ollama Cloud)
 //
 // Request:  POST { ingredients, mealType, servings, count?, pantryOnly?, note?, preferences }
 // Response: 200 { recipes: [{ recipe, labels }], model }
@@ -27,9 +27,10 @@
 import { createClient, type SupabaseClient } from 'npm:@supabase/supabase-js@2';
 
 import {
-  GenerationError, OUTPUT_SCHEMA, RequestError, SYSTEM_PROMPT_WITH_SCHEMA,
+  GenerationError, RequestError, SYSTEM_PROMPT_WITH_SCHEMA,
   buildUserPrompt, ingredientNames, parseRequest, readRecipes,
 } from './generation.ts';
+import { ProviderError, askGemini, askOllama, type AskOptions, type ProviderReply } from './providers.ts';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -41,12 +42,24 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { ...CORS, 'Content-Type': 'application/json' } });
 const fail = (status: number, code: string, message: string) => json({ error: { code, message } }, status);
 
-const MODEL = Deno.env.get('OLLAMA_MODEL') || 'gpt-oss:20b';
+const PROVIDER = (Deno.env.get('AI_PROVIDER') || 'gemini').toLowerCase() === 'ollama' ? 'ollama' : 'gemini';
+const GEMINI = {
+  apiKey: Deno.env.get('GEMINI_API_KEY') || '',
+  model: Deno.env.get('GEMINI_MODEL') || 'gemini-3.5-flash-lite',
+};
 const OLLAMA_URL = (Deno.env.get('OLLAMA_URL') || 'https://ollama.com').replace(/\/+$/, '').replace(/\/api$/, '');
-const OLLAMA_API_KEY = Deno.env.get('OLLAMA_API_KEY') || '';
 const IS_OLLAMA_CLOUD = /^https:\/\/(www\.)?ollama\.com$/i.test(OLLAMA_URL);
 const envStructured = Deno.env.get('OLLAMA_STRUCTURED');
-const STRUCTURED = envStructured ? envStructured === 'true' : !IS_OLLAMA_CLOUD;
+const OLLAMA = {
+  url: OLLAMA_URL,
+  apiKey: Deno.env.get('OLLAMA_API_KEY') || '',
+  model: Deno.env.get('OLLAMA_MODEL') || 'gpt-oss:20b',
+  structured: envStructured ? envStructured === 'true' : !IS_OLLAMA_CLOUD,
+};
+const MODEL = PROVIDER === 'gemini' ? GEMINI.model : OLLAMA.model;
+const PROVIDER_READY = PROVIDER === 'gemini' ? Boolean(GEMINI.apiKey) : Boolean(OLLAMA.apiKey || !IS_OLLAMA_CLOUD);
+const ask = (opts: AskOptions): Promise<ProviderReply> =>
+  PROVIDER === 'gemini' ? askGemini(GEMINI, opts) : askOllama(OLLAMA, opts);
 const TIMEOUT_MS = 110_000;
 const HOURLY_LIMIT = Number(Deno.env.get('BITEWISE_AI_HOURLY_LIMIT')) || 20;
 
@@ -82,7 +95,7 @@ Deno.serve(async req => {
   const url = Deno.env.get('SUPABASE_URL');
   const serviceKey = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY');
   if (!url || !serviceKey) return fail(500, 'not_configured', 'Server is missing its Supabase settings');
-  if (IS_OLLAMA_CLOUD && !OLLAMA_API_KEY) return fail(503, 'not_configured', 'AI recipes aren’t set up on this server yet');
+  if (!PROVIDER_READY) return fail(503, 'not_configured', 'AI recipes aren’t set up on this server yet');
 
   // ---- who's asking ----
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
@@ -100,7 +113,7 @@ Deno.serve(async req => {
     return fail(400, 'bad_request', e instanceof RequestError ? e.message : 'Send a JSON body');
   }
 
-  // ---- hourly limit (keeps one user from hogging the model) ----
+  // ---- hourly limit (keeps one user from using up the shared quota) ----
   const since = new Date(Date.now() - 60 * 60 * 1000).toISOString();
   const { count } = await admin
     .from('ai_generation_requests')
@@ -114,61 +127,24 @@ Deno.serve(async req => {
   const markLog = (ok: boolean) =>
     logRow ? admin.from('ai_generation_requests').update({ ok }).eq('id', logRow.id).then(() => {}, () => {}) : Promise.resolve();
 
-  // ---- ask Ollama ----
+  // ---- ask the AI ----
   let recipes: Record<string, unknown>[];
   let servedBy = MODEL;
   const abort = new AbortController();
   const timer = setTimeout(() => abort.abort(), TIMEOUT_MS);
   try {
-    const res = await fetch(`${OLLAMA_URL}/api/chat`, {
-      method: 'POST',
-      signal: abort.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        ...(OLLAMA_API_KEY ? { Authorization: `Bearer ${OLLAMA_API_KEY}` } : {}),
-      },
-      body: JSON.stringify({
-        model: MODEL,
-        stream: false,
-        // Ollama Cloud ignores a schema here; the prompt carries it too, and readRecipes copes with chatter.
-        ...(STRUCTURED ? { format: OUTPUT_SCHEMA } : {}),
-        options: { temperature: 0.6, num_ctx: 8192, num_predict: 6000 },
-        messages: [
-          { role: 'system', content: SYSTEM_PROMPT_WITH_SCHEMA },
-          { role: 'user', content: buildUserPrompt(request) },
-        ],
-      }),
-    });
-    if (!res.ok) {
-      const detail = await res.text().catch(() => '');
-      console.error('[generate-recipes] Ollama error', res.status, detail.slice(0, 300));
-      await markLog(false);
-      if (res.status === 401 || res.status === 403) {
-        return fail(503, 'not_configured', 'AI recipes aren’t set up correctly on this server');
-      }
-      if (res.status === 402) {
-        console.error('[generate-recipes] Ollama account is out of usage credits');
-        return fail(503, 'ai_unavailable', 'AI recipes are taking a break right now. Try again later.');
-      }
-      if (res.status === 404) {
-        return fail(503, 'not_configured', `The AI model "${MODEL}" isn’t installed on the Ollama server`);
-      }
-      if (res.status === 429 || res.status === 503) {
-        return fail(503, 'ai_busy', 'The AI is busy right now. Try again in a minute.');
-      }
-      return fail(502, 'ai_unavailable', 'The AI couldn’t make recipes right now. Try again.');
-    }
-    const body = await res.json();
-    servedBy = typeof body?.model === 'string' ? body.model : MODEL;
-    recipes = readRecipes(body?.done_reason, body?.message?.content ?? '');
+    const reply = await ask({ system: SYSTEM_PROMPT_WITH_SCHEMA, user: buildUserPrompt(request), signal: abort.signal });
+    servedBy = reply.model;
+    recipes = readRecipes(reply.doneReason, reply.text);
   } catch (e) {
     await markLog(false);
+    if (e instanceof ProviderError) return fail(e.status, e.code, e.message);
     if (e instanceof GenerationError) return fail(502, e.code, e.message);
     if (e instanceof DOMException && e.name === 'AbortError') {
       return fail(504, 'ai_timeout', 'The AI took too long. Try asking for fewer recipes.');
     }
     if (e instanceof TypeError) {
-      console.error('[generate-recipes] could not reach Ollama', e.message);
+      console.error('[generate-recipes] could not reach the AI', PROVIDER, e.message);
       return fail(502, 'ai_unavailable', 'Couldn’t reach the AI. Try again.');
     }
     console.error('[generate-recipes] unexpected error', e);
