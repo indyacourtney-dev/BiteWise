@@ -28,7 +28,6 @@ import {
   Modal,
   Pressable,
 } from 'react-native';
-import type { ScrollViewInstance } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRouter } from 'expo-router';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
@@ -260,7 +259,7 @@ export default function PlanWeekScreen({ embedded = false, bottomPadding = 0 }: 
   };
 
   // Jump from the day strip to a day.
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const dayY = useRef<Record<string, number>>({});
 
   return (

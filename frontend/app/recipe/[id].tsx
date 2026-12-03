@@ -13,16 +13,15 @@
 
 import React, { useEffect, useRef, useState } from 'react';
 import { ScrollView, View, Text, StyleSheet, ActivityIndicator } from 'react-native';
-import type { ScrollViewInstance } from 'react-native';
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
-import { useLocalSearchParams, useRouter } from 'expo-router';
+import { useLocalSearchParams, useRouter, type Href } from 'expo-router';
 
 import RecipeDetail from '@/components/RecipeDetail';
 import FavoriteButton from '@/components/FavoriteButton';
 import ShareToRoomModal from '@/components/ShareToRoomModal';
 import AddToWeekModal from '@/components/AddToWeekModal';
 import { HelpButton } from '@/components/Help';
-import { Display, IconButton, PrimaryButton, ScreenHeader, ui } from '@/components/ui';
+import { Display, IconButton, PrimaryButton, ScreenHeader, SecondaryButton, ui } from '@/components/ui';
 import { getRecipeById } from '@/constants/recipes';
 import { COLORS } from '@/constants/Colors';
 import { configured } from '@/lib/supabase';
@@ -35,7 +34,7 @@ export default function RecipeScreen() {
   const { id, match } = useLocalSearchParams<{ id: string; match?: string }>();
   const router = useRouter();
   const insets = useSafeAreaInsets();
-  const scrollRef = useRef<ScrollViewInstance>(null);
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
 
   const local = id ? getRecipeById(id) : undefined;
   const [remote, setRemote] = useState<Recipe | undefined>(undefined);
@@ -114,6 +113,7 @@ export default function RecipeScreen() {
               onJumpToReviews={y => scrollRef.current?.scrollTo({ y, animated: true })}
               openCookingSignal={cookSignal}
               hideInlineCookButton
+              hideInlineVideoButton
               matchScore={
                 typeof matchScore === 'number' && !Number.isNaN(matchScore)
                   ? matchScore
@@ -128,6 +128,12 @@ export default function RecipeScreen() {
               label={recipe.kind === 'drink' ? 'Make it' : 'Start cooking'}
               icon="play"
               onPress={() => setCookSignal(n => n + 1)}
+              style={{ flex: 1 }}
+            />
+            <SecondaryButton
+              label="Watch video"
+              icon="youtube-play"
+              onPress={() => router.push(`/video-tutorial/${encodeURIComponent(recipe.id)}` as Href)}
               style={{ flex: 1 }}
             />
             {/* Drinks are never part of the week plan. */}

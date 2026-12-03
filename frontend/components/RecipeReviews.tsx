@@ -9,7 +9,6 @@ import {
   TouchableOpacity,
   View,
 } from 'react-native';
-import type { HostInstance } from 'react-native';
 import FontAwesome from '@expo/vector-icons/FontAwesome';
 
 import { COLORS } from '../constants/Colors';
@@ -52,7 +51,7 @@ interface Props {
   }) => void;
   onLayout?: (y: number) => void;
   /** The section's root view, so the screen can scroll it into view. */
-  innerRef?: React.Ref<HostInstance>;
+  innerRef?: React.Ref<React.ElementRef<typeof View>>;
 }
 
 export default function RecipeReviews({
